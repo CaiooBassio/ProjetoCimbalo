@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, Text, View } from 'react-native';
 import { backend, unwrap } from './data';
-import { Button, Field, Icon, Message, styles, Title } from './ui';
+import { Button, Field, Icon, IconButton, Message, styles, Title } from './ui';
 
 export function AuthScreen({ preview }: { preview: () => void }) {
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [passwordVisible, setPasswordVisible] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -22,6 +23,7 @@ export function AuthScreen({ preview }: { preview: () => void }) {
       setError(mode === 'signup' ? 'Use uma senha de pelo menos 8 caracteres.' : 'Informe sua senha.');
       return;
     }
+    setPasswordVisible(false);
     setBusy(true);
     try {
       if (mode === 'login') {
@@ -51,13 +53,21 @@ export function AuthScreen({ preview }: { preview: () => void }) {
         {backend ? <View style={styles.card}>
           <Field label="E-mail" value={email} onChangeText={setEmail} keyboardType="email-address"
             autoCapitalize="none" autoComplete="email" editable={!busy} />
-          <Field label="Senha" value={password} onChangeText={setPassword} secureTextEntry editable={!busy}
-            autoCapitalize="none" autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} />
+          <View style={[styles.row, { alignItems: 'flex-end' }]}>
+            <View style={styles.fill}>
+              <Field label="Senha" value={password} onChangeText={setPassword}
+                secureTextEntry={!passwordVisible} editable={!busy} autoCapitalize="none" autoCorrect={false}
+                autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} />
+            </View>
+            <IconButton name={passwordVisible ? 'eye-off' : 'eye'}
+              label={passwordVisible ? 'Ocultar senha' : 'Mostrar senha'}
+              onPress={() => setPasswordVisible(visible => !visible)} />
+          </View>
           {!!error && <Message error>{error}</Message>}
           <Button label={busy ? 'Aguarde…' : mode === 'signup' ? 'Criar conta' : 'Entrar'}
             onPress={submit} disabled={busy} />
           <Button label={mode === 'login' ? 'Criar uma conta' : 'Voltar para entrar'} secondary disabled={busy}
-            onPress={() => { setError(''); setMode(mode === 'login' ? 'signup' : 'login'); }} />
+            onPress={() => { setError(''); setPasswordVisible(false); setMode(mode === 'login' ? 'signup' : 'login'); }} />
         </View> : <Message>Para entrar com uma conta real, configure o projeto Supabase conforme o README.</Message>}
         <Button label="Explorar demonstração" icon="play-circle" secondary onPress={preview} />
       </View>

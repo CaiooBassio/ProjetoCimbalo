@@ -16,7 +16,7 @@ export const backend = url && key ? createClient(url, key, {
   },
 }) : null;
 
-export type Group = { id: string; name: string; role: 'leader' | 'member' };
+export type Group = { id: string; name: string; role: 'leader' | 'member' | 'observer' };
 export type Member = { user_id: string; name: string; role: Group['role'] };
 export type Instrument = { id: string; name: string };
 export type Song = {

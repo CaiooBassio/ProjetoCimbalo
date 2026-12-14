@@ -53,18 +53,22 @@ export function GroupForm({ join, save }: {
   const { busy, error, submit } = useSubmit(save);
 
   return <>
-    <Field label={join ? 'Código de convite' : 'Nome do grupo'} value={group} onChangeText={setGroup}
-      autoCapitalize={join ? 'none' : 'sentences'} autoCorrect={!join} maxLength={join ? 36 : 100} />
+    <Field label={join ? 'Código de convite' : 'Nome do grupo'} value={group}
+      onChangeText={value => setGroup(join ? value.replace(/[^0-9]/g, '').slice(0, 6) : value)}
+      keyboardType={join ? 'number-pad' : 'default'}
+      autoCapitalize={join ? 'none' : 'sentences'} autoCorrect={!join} maxLength={join ? undefined : 100} />
     <Field label="Seu nome" value={name} onChangeText={setName} maxLength={100} />
     {!!error && <Message error>{error}</Message>}
     <Button label={busy ? 'Aguarde…' : join ? 'Entrar no grupo' : 'Criar grupo'} disabled={busy} onPress={() => submit(async () => {
       if (!group.trim() || !name.trim()) throw new Error('Preencha todos os campos.');
       const memberName = name.trim();
       if (join) {
-        if (!/^[a-f\d]{8}(-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(group.trim())) {
-          throw new Error('Confirme o código de convite com a liderança do grupo.');
+        if (!/^[0-9]{6}$/.test(group)) {
+          throw new Error('Digite os seis dígitos do código de convite.');
         }
-        return unwrap(await backend!.rpc('join_worship_group', { invite_code: group.trim(), member_name: memberName })) as string;
+        const groupId = unwrap(await backend!.rpc('join_numeric_worship_group', { invite_code: group, member_name: memberName })) as string | null;
+        if (!groupId) throw new Error('Código inválido ou expirado. Confira com a liderança.');
+        return groupId;
       }
       return unwrap(await backend!.rpc('create_worship_group', { group_name: group.trim(), member_name: memberName })) as string;
     })} />
@@ -163,6 +167,29 @@ function changeSelection(ids: string[], id: string) {
   return ids.includes(id) ? ids.filter(entry => entry !== id) : [...ids, id];
 }
 
+function searchableText(value: string) {
+  return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
+}
+
+function SchedulePicker({ label, options, selected, disabled, onSelect }: {
+  label: string; options: { id: string; name: string; detail?: string }[];
+  selected?: string[]; disabled: boolean; onSelect: (id: string) => void;
+}) {
+  const [query, setQuery] = useState('');
+  const search = searchableText(query);
+  const matches = options.filter(option => searchableText(option.name + ' ' + (option.detail ?? '')).includes(search));
+
+  return <View style={styles.card}>
+    <Field label={label} value={query} onChangeText={setQuery} editable={!disabled} />
+    {!matches.length && <Message>Nenhuma opção encontrada.</Message>}
+    {matches.map(option => selected
+      ? <Option key={option.id} text={option.name} active={selected.includes(option.id)}
+          disabled={disabled} onPress={() => onSelect(option.id)} />
+      : <Button key={option.id} label={option.detail ? option.name + ' · ' + option.detail : option.name}
+          icon="plus" secondary disabled={disabled} onPress={() => onSelect(option.id)} />)}
+  </View>;
+}
+
 export function ScheduleForm({ groupId, data, schedule, initialDate, initialPeriod, save, onSaved }: {
   groupId: string; data: GroupData; schedule?: Schedule; initialDate: string; initialPeriod?: Period;
   save: Save; onSaved: (date: string) => void;
@@ -173,6 +200,10 @@ export function ScheduleForm({ groupId, data, schedule, initialDate, initialPeri
   const [period, setPeriod] = useState(schedule?.service_period ?? initialPeriod);
   const [ministerId, setMinisterId] = useState(schedule?.minister_user_id ?? '');
   const [showMinisters, setShowMinisters] = useState(false);
+  const [picker, setPicker] = useState<string>();
+  function togglePicker(target: string) {
+    setPicker(current => current === target ? undefined : target);
+  }
   const [songs, setSongs] = useState(schedule ? selectedSongs(schedule) : []);
   const [members, setMembers] = useState(schedule?.schedule_members.map(item => item.user_id) ?? []);
   const [instrumentsByMember, setInstrumentsByMember] = useState<Record<string, string[]>>(() => Object.fromEntries(
@@ -223,29 +254,50 @@ export function ScheduleForm({ groupId, data, schedule, initialDate, initialPeri
           onPress={() => setSongs(ids => ids.filter((_, position) => position !== index))} />}
       </View>;
     })}
-    {data.songs.map(song => <Button key={song.id} label={'Adicionar ' + song.title} icon="plus" secondary
-      disabled={busy} onPress={() => setSongs(ids => [...ids, song.id])} />)}
+    <Button label="Adicionar música" icon="plus" secondary disabled={busy}
+      onPress={() => togglePicker('songs')} />
+    {picker === 'songs' && <SchedulePicker key="songs" label="Pesquisar músicas"
+      options={data.songs.map(song => ({ id: song.id, name: song.title, detail: song.artist }))}
+      disabled={busy} onSelect={id => { setSongs(ids => [...ids, id]); setPicker(undefined); }} />}
+
     <Text style={styles.section}>Integrantes</Text>
-    {!data.instruments.length && <Message>O catálogo do grupo ainda está vazio. A liderança pode preenchê-lo em Integrantes.</Message>}
-    {data.members.map(member => {
-      const isMinister = member.user_id === minister?.user_id;
-      const active = isMinister || members.includes(member.user_id);
-      const instruments = instrumentsByMember[member.user_id] ?? [];
+    {data.members.filter(member => member.user_id === ministerId || members.includes(member.user_id)).map(member => {
+      const isMinister = member.user_id === ministerId;
+      const instrumentIds = instrumentsByMember[member.user_id] ?? [];
+      const functions = data.instruments.filter(instrument => instrumentIds.includes(instrument.id))
+        .map(instrument => instrument.name).join(', ');
+      const expanded = picker === member.user_id;
       return <View key={member.user_id} style={styles.field}>
-        <Option text={member.name} subtitle={isMinister ? 'Ministrante' : undefined}
-          active={active} disabled={isMinister || busy}
-          onPress={() => setMembers(ids => changeSelection(ids, member.user_id))} />
-        {active && data.instruments.length > 0 && <View style={{ marginLeft: 16, gap: 7 }}>
-          <Text style={styles.label}>Instrumentos e funções de {member.name}</Text>
-          {data.instruments.map(instrument => <Option key={instrument.id} text={instrument.name}
-            active={instruments.includes(instrument.id)} disabled={busy}
-            onPress={() => setInstrumentsByMember(current => ({
-              ...current,
-              [member.user_id]: changeSelection(current[member.user_id] ?? [], instrument.id),
-            }))} />)}
-        </View>}
+        <View style={[styles.card, styles.row]}>
+          <Pressable style={styles.fill} accessibilityRole="button" accessibilityState={{ expanded, disabled: busy }}
+            disabled={busy} onPress={() => togglePicker(member.user_id)}>
+            <View style={[styles.row, styles.between]}>
+              <Text style={[styles.label, styles.fill]}>{member.name}</Text>
+              <Icon name={expanded ? 'chevron-up' : 'chevron-down'} size={18} />
+            </View>
+            <Message>{[isMinister ? 'Ministrante' : '', functions].filter(Boolean).join(' · ') ||
+              'Selecionar instrumentos e funções'}</Message>
+          </Pressable>
+          {!isMinister && !busy && <IconButton name="x" label={'Retirar ' + member.name}
+            onPress={() => {
+              setMembers(ids => ids.filter(id => id !== member.user_id));
+              if (expanded) setPicker(undefined);
+            }} />}
+        </View>
+        {expanded && <SchedulePicker label="Pesquisar instrumentos e funções"
+          options={data.instruments} selected={instrumentIds} disabled={busy}
+          onSelect={id => setInstrumentsByMember(current => ({
+            ...current,
+            [member.user_id]: changeSelection(current[member.user_id] ?? [], id),
+          }))} />}
       </View>;
     })}
+    <Button label="Adicionar integrante" icon="user-plus" secondary disabled={busy}
+      onPress={() => togglePicker('members')} />
+    {picker === 'members' && <SchedulePicker key="members" label="Pesquisar integrantes"
+      options={data.members.filter(member => member.user_id !== ministerId && !members.includes(member.user_id))
+        .map(member => ({ id: member.user_id, name: member.name }))}
+      disabled={busy} onSelect={id => { setMembers(ids => [...ids, id]); setPicker(undefined); }} />}
     {!!error && <Message error>{error}</Message>}
     <Button label={busy ? 'Salvando…' : 'Salvar escala'} disabled={busy} onPress={() => submit(async () => {
       if (!title.trim()) throw new Error('Informe o nome da celebração.');

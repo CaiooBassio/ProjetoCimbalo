@@ -8,8 +8,8 @@ import { Button, color, IconButton, Loading, Message, styles } from './ui';
 
 const PdfViewer = lazy(() => import('react-native-pdf'));
 
-export function SongPdf({ path, kindLabel, songTitle, close }: {
-  path: string; kindLabel: string; songTitle: string; close: () => void;
+export function SongPdf({ path, kindLabel, songTitle, previous, next, close }: {
+  path: string; kindLabel: string; songTitle: string; previous?: () => void; next?: () => void; close: () => void;
 }) {
   const [file, setFile] = useState<File>();
   const [loadError, setLoadError] = useState('');
@@ -57,13 +57,15 @@ export function SongPdf({ path, kindLabel, songTitle, close }: {
     if (!saving) close();
   }
 
-  return <Modal animationType="slide" onRequestClose={closeWhenReady} presentationStyle="fullScreen">
+  return <Modal animationType="none" onRequestClose={closeWhenReady} presentationStyle="fullScreen">
     <SafeAreaView style={styles.screen}>
       <View style={pdfStyles.toolbar}>
         <View style={styles.fill}>
           <Text style={styles.section} accessibilityRole="header">{kindLabel}</Text>
           <Message>{songTitle}</Message>
         </View>
+        {!saving && previous && <IconButton name="chevron-left" label="Cifra anterior" onPress={previous} />}
+        {!saving && next && <IconButton name="chevron-right" label="Próxima cifra" onPress={next} />}
         <IconButton name="x" label="Fechar PDF" onPress={closeWhenReady} />
       </View>
 

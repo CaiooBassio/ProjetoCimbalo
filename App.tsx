@@ -5,7 +5,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { AuthScreen } from './src/auth';
 import { agendaDate, Calendar } from './src/calendar';
 import { backend, readGroup, readGroups, unwrap } from './src/data';
-import type { Group, GroupData, Instrument, Schedule, Song } from './src/data';
+import type { Group, GroupData, Instrument, Member, Schedule, Song } from './src/data';
 import { InstrumentCatalog } from './src/instrument-catalog';
 import { dateLabel, localDate, periodLabel, periods } from './src/dates';
 import type { Period } from './src/dates';
@@ -23,25 +23,34 @@ const tabs = [
   { key: 'schedules', label: 'Escalas', icon: 'calendar' },
 ] as const;
 type Tab = typeof tabs[number]['key'];
+const roleLabels = { leader: 'Liderança', member: 'Membro', observer: 'Observador' } as const;
+
+type RepertoirePosition = { schedule: Schedule; index: number };
 type Panel = { type: 'groups' | 'create' | 'join' | 'invite' | 'profile' | 'instruments' }
-  | { type: 'song' | 'editSong'; song?: Song }
-  | { type: 'songPdf'; song: Song; path: string; label: string }
+  | { type: 'memberRole'; userId: string }
+  | { type: 'song' | 'editSong'; song?: Song; repertoire?: RepertoirePosition }
+  | { type: 'songPdf'; song: Song; path: string; label: string; repertoire?: RepertoirePosition }
   | { type: 'schedule'; schedule: Schedule }
   | { type: 'editSchedule'; schedule?: Schedule; date?: string; period?: Period };
 
-function ScheduleCard({ schedule, minister, open }: { schedule: Schedule; minister?: string; open: () => void }) {
+function ScheduleCard({ schedule, minister, assigned, isMinister, open }: { schedule: Schedule; minister?: string; assigned?: boolean; isMinister?: boolean; open: () => void }) {
+  const statusColor = assigned ? color.green : '#A52A32';
   const [year, month, day] = schedule.service_date.split('-');
   const label = new Intl.DateTimeFormat('pt-BR', { month: 'short', timeZone: 'UTC' })
     .format(new Date(Date.UTC(Number(year), Number(month) - 1, 1))).replace('.', '');
-  return <Pressable accessibilityRole="button" onPress={open} style={({ pressed }) => [styles.card, styles.row, pressed && styles.dim]}>
+  return <Pressable accessibilityRole="button" onPress={open} style={({ pressed }) => [styles.card, styles.row, assigned !== undefined && { borderColor: statusColor, borderWidth: 2 }, pressed && styles.dim]}>
     <View style={visual.date}>
       <Text style={visual.dateDay}>{day}</Text>
       <Text style={visual.dateMonth}>{label}</Text>
     </View>
     <View style={styles.fill}>
       <Text style={visual.itemTitle}>{schedule.title}</Text>
+      {assigned !== undefined && <Text style={[visual.assignment, { color: statusColor }]}>
+        {assigned ? 'Você está escalado' : 'Não está escalado'}
+      </Text>}
       <Message>{periodLabel(schedule.service_period)} · {schedule.schedule_songs.length} músicas · {schedule.schedule_members.length} integrantes</Message>
-      <Text style={visual.minister}>{minister ? 'Ministrante · ' + minister : 'Ministrante a definir'}</Text>
+      {isMinister ? <Text style={visual.ministerBadge}>Você é o ministrante</Text>
+        : <Text style={visual.minister}>{minister ? 'Ministrante · ' + minister : 'Ministrante a definir'}</Text>}
     </View>
     <Icon name="chevron-right" size={18} />
   </Pressable>;
@@ -61,6 +70,36 @@ function Item({ icon, title, description, badge, open }: {
     : <View style={[styles.card, styles.row]}>{content}</View>;
 }
 
+function MemberRoleForm({ group, member, save }: {
+  group: Group; member: Member; save: (action: () => Promise<unknown>) => Promise<void>;
+}) {
+  const [role, setRole] = useState(member.role);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function submit() {
+    setBusy(true);
+    setError('');
+    try {
+      await save(async () => unwrap(await backend!.rpc('set_worship_member_role', {
+        target_group: group.id, target_user: member.user_id, new_role: role,
+      })));
+    } catch (failure) {
+      setError((failure as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <>
+    {(Object.keys(roleLabels) as Group['role'][]).map(option =>
+      <Button key={option} label={roleLabels[option]} secondary={role !== option}
+        disabled={busy} onPress={() => setRole(option)} />)}
+    {!!error && <Message error>{error}</Message>}
+    <Button label={busy ? 'Salvando…' : 'Salvar perfil'} disabled={busy || role === member.role} onPress={submit} />
+  </>;
+}
+
 function Invite({ group }: { group: Group }) {
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
@@ -68,7 +107,7 @@ function Invite({ group }: { group: Group }) {
   async function generate() {
     setBusy(true);
     setError('');
-    try { setCode(unwrap(await backend!.rpc('issue_worship_invite', { target_group: group.id }))); }
+    try { setCode(unwrap(await backend!.rpc('issue_numeric_worship_invite', { target_group: group.id }))); }
     catch (failure) { setError((failure as Error).message); }
     finally { setBusy(false); }
   }
@@ -100,7 +139,7 @@ function Workspace({ session, demo, exitDemo }: { session: Session | null; demo:
   const group = demo ? exampleGroup : groups.find(item => item.id === groupId);
   const data = demo ? exampleData : loaded && loaded.id === group?.id ? loaded.data : undefined;
   const ownMember = data?.members.find(member => member.user_id === userId);
-  const canManageSchedules = !demo && !!group;
+  const canManageSchedules = !demo && !!group && group.role !== 'observer';
   const isLeader = canManageSchedules && group.role === 'leader';
 
   useEffect(() => {
@@ -184,9 +223,37 @@ function Workspace({ session, demo, exitDemo }: { session: Session | null; demo:
     }).catch(failure => Alert.alert('Não foi possível sair', failure.message));
   }
 
+  const roleMember = panel?.type === 'memberRole'
+    ? data?.members.find(member => member.user_id === panel.userId) : undefined;
   const song = panel && 'song' in panel ? panel.song : undefined;
+  const repertoire = panel && 'repertoire' in panel ? panel.repertoire : undefined;
+  const chordSequence = (repertoire
+    ? selectedSongs(repertoire.schedule).map(id => data?.songs.find(entry => entry.id === id))
+    : data?.songs ?? []).flatMap((entry, index) =>
+      entry?.chords_pdf_path ? [{ song: entry, path: entry.chords_pdf_path, index }] : []);
+  const chordIndex = panel?.type === 'songPdf' && panel.label === 'Cifra'
+    ? chordSequence.findIndex(entry => repertoire ? entry.index === repertoire.index : entry.song.id === panel.song.id)
+    : -1;
+
+  function moveChord(offset: number) {
+    const entry = chordSequence[chordIndex + offset];
+    if (!entry) return;
+    setPanel({ type: 'songPdf', song: entry.song, path: entry.path, label: 'Cifra',
+      repertoire: repertoire && { ...repertoire, index: entry.index } });
+  }
+
   const schedule = panel && 'schedule' in panel ? panel.schedule : undefined;
-  const next = data?.schedules.find(event => event.service_date >= localDate());
+  const homeUserId = demo ? '3' : userId;
+  const homeName = demo ? data?.members.find(member => member.user_id === homeUserId)?.name : ownMember?.name;
+  const today = localDate();
+  const upcoming = data?.schedules.filter(event => event.service_date >= today).sort((a, b) =>
+    a.service_date.localeCompare(b.service_date) ||
+    periods.findIndex(period => period.value === a.service_period) -
+      periods.findIndex(period => period.value === b.service_period)) ?? [];
+  const isAssigned = (event: Schedule) => !!homeUserId &&
+    (event.minister_user_id === homeUserId || event.schedule_members.some(member => member.user_id === homeUserId));
+  const next = upcoming[0];
+  const nextAssigned = upcoming.find(isAssigned);
   const scheduleCounts = new Map<string, number>();
   for (const entry of data?.schedules ?? []) {
     scheduleCounts.set(entry.service_date, (scheduleCounts.get(entry.service_date) ?? 0) + 1);
@@ -233,9 +300,22 @@ function Workspace({ session, demo, exitDemo }: { session: Session | null; demo:
             <Icon name="music" size={72} tint="#896F47" />
           </View>
           <Text style={visual.heroName}>{group.name}</Text>
-          <Text accessibilityRole="header" style={visual.heroTitle}>Louvor em{String.fromCharCode(10)}sintonia.</Text>
-          <Text style={visual.heroText}>Repertório, equipe e próximos cultos.</Text>
+          <Text accessibilityRole="header" style={visual.heroTitle}>Olá{homeName ? ', ' + homeName : ''}!</Text>
         </View>
+        <View style={[styles.row, styles.between]}>
+          <Text style={styles.section}>Próxima programação do grupo</Text>
+          {canManageSchedules && <IconButton name="plus" label="Nova escala" onPress={() => setPanel({ type: 'editSchedule' })} />}
+        </View>
+        {next ? <ScheduleCard schedule={next} assigned={isAssigned(next)} isMinister={next.minister_user_id === homeUserId} minister={memberNames.get(next.minister_user_id ?? '')}
+          open={() => setPanel({ type: 'schedule', schedule: next })} />
+          : <View style={styles.card}><Message>Nenhuma celebração agendada.</Message></View>}
+        {next && !isAssigned(next) && <>
+          <Text style={styles.section}>Sua próxima escala</Text>
+          {nextAssigned ? <ScheduleCard schedule={nextAssigned} assigned isMinister={nextAssigned.minister_user_id === homeUserId}
+            minister={memberNames.get(nextAssigned.minister_user_id ?? '')}
+            open={() => setPanel({ type: 'schedule', schedule: nextAssigned })} />
+            : <View style={styles.card}><Message>Você ainda não está escalado para outra programação.</Message></View>}
+        </>}
         <View style={visual.metrics}>
           {([
             ['songs', 'music', data.songs.length, 'Músicas'],
@@ -248,13 +328,6 @@ function Workspace({ session, demo, exitDemo }: { session: Session | null; demo:
             <Text style={visual.metricCount}>{count}</Text><Text style={visual.metricText}>{label}</Text>
           </Pressable>)}
         </View>
-        <View style={[styles.row, styles.between]}>
-          <Text style={styles.section}>Próxima escala</Text>
-          {canManageSchedules && <IconButton name="plus" label="Nova escala" onPress={() => setPanel({ type: 'editSchedule' })} />}
-        </View>
-        {next ? <ScheduleCard schedule={next} minister={memberNames.get(next.minister_user_id ?? '')}
-          open={() => setPanel({ type: 'schedule', schedule: next })} />
-          : <View style={styles.card}><Message>Nenhuma celebração agendada.</Message></View>}
       </>}
       {group && data && tab === 'songs' && <>
         <View style={[styles.row, styles.between]}><Title>Músicas</Title>
@@ -271,8 +344,10 @@ function Workspace({ session, demo, exitDemo }: { session: Session | null; demo:
         {isLeader && <Button label="Instrumentos e funções" icon="music" secondary
           onPress={() => setPanel({ type: 'instruments' })} />}
         {data.members.map(member => <Item key={member.user_id} icon="user" title={member.name}
-          badge={member.role === 'leader' ? 'Liderança' : undefined}
-          open={member.user_id === userId ? () => setPanel({ type: 'profile' }) : undefined} />)}
+          badge={roleLabels[member.role]}
+          open={member.user_id === userId
+            ? canManageSchedules ? () => setPanel({ type: 'profile' }) : undefined
+            : isLeader ? () => setPanel({ type: 'memberRole', userId: member.user_id }) : undefined} />)}
       </>}
       {group && data && tab === 'schedules' && <>
         <View style={[styles.row, styles.between]}><Title>Escalas</Title>
@@ -307,39 +382,42 @@ function Workspace({ session, demo, exitDemo }: { session: Session | null; demo:
     </View>}
     {panel?.type === 'groups' && <Sheet title="Grupos e conta" close={close}>
       {groups.map(entry => <Item key={entry.id} icon="users" title={entry.name}
-        description={entry.id === groupId ? 'Grupo atual' : entry.role === 'leader' ? 'Liderança' : 'Integrante'}
+        description={entry.id === groupId ? 'Grupo atual' : roleLabels[entry.role]}
         open={() => selectGroup(entry.id)} />)}
       <Button label="Criar grupo" icon="plus" onPress={() => setPanel({ type: 'create' })} />
       <Button label="Entrar com convite" icon="key" secondary onPress={() => setPanel({ type: 'join' })} />
-      {ownMember && <Button label="Editar meu perfil" secondary onPress={() => setPanel({ type: 'profile' })} />}
+      {canManageSchedules && ownMember && <Button label="Editar meu perfil" secondary onPress={() => setPanel({ type: 'profile' })} />}
       <Button label="Sair da conta" icon="log-out" secondary onPress={exit} />
     </Sheet>}
     {(panel?.type === 'create' || panel?.type === 'join') &&
       <Sheet title={panel.type === 'join' ? 'Entrar com convite' : 'Criar grupo'} close={close}>
         <GroupForm key={panel.type} join={panel.type === 'join'} save={saveGroup} />
       </Sheet>}
-    {panel?.type === 'invite' && group && <Sheet title="Convidar integrante" close={close}><Invite group={group} /></Sheet>}
+    {panel?.type === 'invite' && isLeader && group && <Sheet title="Convidar integrante" close={close}><Invite group={group} /></Sheet>}
     {panel?.type === 'instruments' && isLeader && group && data && <Sheet title="Instrumentos e funções" close={close}>
       <InstrumentCatalog groupId={group.id} instruments={data.instruments} onSaved={saveCatalogEntry} />
     </Sheet>}
-    {panel?.type === 'profile' && group && ownMember && <Sheet title="Meu perfil" close={close}>
+    {isLeader && group && roleMember && <Sheet title={roleMember.name} close={close}>
+      <MemberRoleForm key={roleMember.user_id} group={group} member={roleMember} save={save} />
+    </Sheet>}
+    {panel?.type === 'profile' && canManageSchedules && group && ownMember && <Sheet title="Meu perfil" close={close}>
       <ProfileForm groupId={group.id} member={ownMember} save={save} />
     </Sheet>}
-    {panel?.type === 'editSong' && group && <Sheet title={song ? 'Editar música' : 'Nova música'} close={close}>
+    {panel?.type === 'editSong' && isLeader && group && <Sheet title={song ? 'Editar música' : 'Nova música'} close={close}>
       <SongForm groupId={group.id} song={song} save={save} />
     </Sheet>}
-    {panel?.type === 'editSchedule' && group && data && <Sheet title={schedule ? 'Editar escala' : 'Nova escala'} close={close}>
+    {panel?.type === 'editSchedule' && canManageSchedules && group && data && <Sheet title={schedule ? 'Editar escala' : 'Nova escala'} close={close}>
       <ScheduleForm groupId={group.id} data={data} schedule={schedule} save={save}
         initialDate={panel.date ?? localDate()} initialPeriod={panel.period} onSaved={setSelectedDate} />
     </Sheet>}
-    {panel?.type === 'song' && song && <Sheet title={song.title} close={close}>
+    {panel?.type === 'song' && song && <Sheet title={song.title} close={() => repertoire ? setPanel({ type: 'schedule', schedule: repertoire.schedule }) : close()}>
       <Message>{song.artist} · Tom {song.musical_key}</Message>
       {pdfTypes.map(({ column, label }) => {
         const path = song[column];
         return <View key={column} style={styles.card}>
           <Text style={styles.section}>{label}</Text>
           {path ? <Button label={'Abrir PDF da ' + label.toLowerCase()} icon="file-text" secondary
-            onPress={() => setPanel({ type: 'songPdf', song, path, label })} />
+            onPress={() => setPanel({ type: 'songPdf', song, path, label, repertoire })} />
             : <Message>Nenhum PDF anexado.</Message>}
         </View>;
       })}
@@ -351,16 +429,20 @@ function Workspace({ session, demo, exitDemo }: { session: Session | null; demo:
         <Button label="Excluir música" secondary onPress={() => remove('songs', song.id)} />
       </>}
     </Sheet>}
-    {panel?.type === 'songPdf' && <SongPdf path={panel.path} kindLabel={panel.label} songTitle={panel.song.title}
-      close={() => setPanel({ type: 'song', song: panel.song })} />}
+    {panel?.type === 'songPdf' && <SongPdf key={panel.path + ':' + chordIndex} path={panel.path} kindLabel={panel.label} songTitle={panel.song.title}
+      previous={chordIndex > 0 ? () => moveChord(-1) : undefined}
+      next={chordIndex >= 0 && chordIndex + 1 < chordSequence.length ? () => moveChord(1) : undefined}
+      close={() => setPanel({ type: 'song', song: panel.song, repertoire })} />}
     {panel?.type === 'schedule' && schedule && data && <Sheet title={schedule.title} close={close}>
       <Message>{dateLabel(schedule.service_date)} · {periodLabel(schedule.service_period)}</Message>
-      <Text style={styles.label}>Ministrante · {memberNames.get(schedule.minister_user_id ?? '') ?? 'A definir'}</Text>
+      {schedule.minister_user_id === homeUserId
+        ? <Text style={visual.ministerBadge}>Você é o ministrante</Text>
+        : <Text style={styles.label}>Ministrante · {memberNames.get(schedule.minister_user_id ?? '') ?? 'A definir'}</Text>}
       <Text style={styles.section}>Repertório</Text>
       {selectedSongs(schedule).map((id, index) => {
         const entry = data.songs.find(item => item.id === id);
         return entry && <Item key={index} icon="music" title={(index + 1) + '. ' + entry.title} description={entry.artist}
-          badge={entry.musical_key} open={() => setPanel({ type: 'song', song: entry })} />;
+          badge={entry.musical_key} open={() => setPanel({ type: 'song', song: entry, repertoire: { schedule, index } })} />;
       })}
       <Text style={styles.section}>Integrantes escalados</Text>
       {schedule.schedule_members.map(({ user_id, schedule_member_instruments }) => {
@@ -418,7 +500,9 @@ const visual = StyleSheet.create({
     borderRadius: 21, backgroundColor: color.green, overflow: 'hidden' },
   heroName: { textTransform: 'uppercase', color: '#E9CB8B', fontSize: 13, fontWeight: '700', letterSpacing: 1.7 },
   heroTitle: { color: color.white, fontFamily: serif, fontSize: 44, lineHeight: 48 },
-  heroText: { color: '#E0EBE3', fontSize: 15, lineHeight: 21 },
+  ministerBadge: { alignSelf: 'flex-start', backgroundColor: '#F5E6BF', color: '#654819',
+    fontSize: 13, fontWeight: '700', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4 },
+  assignment: { fontSize: 13, fontWeight: '700' },
   orbitOuter: { position: 'absolute', height: 202, width: 202, right: -65, top: -17, borderRadius: 105,
     borderWidth: 1, borderColor: '#657859', alignItems: 'center', justifyContent: 'center', transform: [{ rotate: '-17deg' }] },
   orbitInner: { position: 'absolute', height: 148, width: 148, borderRadius: 75, borderColor: '#657859', borderWidth: 1 },
