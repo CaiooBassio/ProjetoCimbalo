@@ -1,0 +1,20 @@
+{
+  "expo": {
+    "name": "Címbalo",
+    "slug": "projeto-cimbalo",
+    "version": "1.0.0",
+    "platforms": ["android", "ios"],
+    "plugins": [
+      ["expo-build-properties", {
+        "android": {
+          "extraMavenRepos": ["https://jitpack.io"],
+          "packagingOptions": { "pickFirst": ["**/libc++_shared.so"] }
+        }
+      }]
+    ],
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "ios": { "bundleIdentifier": "br.com.projetocimbalo.app", "supportsTablet": true },
+    "android": { "package": "br.com.projetocimbalo.app" }
+  }
+}
